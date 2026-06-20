@@ -1,0 +1,11 @@
+# Machine-specific convenience shortcuts (contain absolute paths to this PC)
+*.lnk
+
+# Python
+__pycache__/
+*.pyc
+
+# Local runtime / OS cruft
+Thumbs.db
+desktop.ini
+bcss_dbg.txt
