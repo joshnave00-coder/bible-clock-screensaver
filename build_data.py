@@ -1,37 +1,54 @@
 #!/usr/bin/env python3
 """
-Bible Clock Screensaver — data builder.
+Bible Clock Screensaver -- data builder  (OPTIONAL)
+===================================================
 
-Produces the two bundled data files the screensaver reads at runtime:
+You do NOT need to run this to use the screensaver: it already ships with
+verses.tsv and headings.tsv.  Run it only if you want to *regenerate* that
+bundled data -- for example to switch translations, or to re-apply a personal
+list of "downvoted" verses to leave out.
 
-  verses.tsv    DisplayBook \t chapter \t verse \t text
+It writes two tab-separated files next to itself:
+
+  verses.tsv    DisplayBook <TAB> chapter <TAB> verse <TAB> text
                 Only chapters 1-12 and verses 1-59 (all a 12-hour clock needs).
-                Downvoted verses (from the original ratings.json) are removed.
 
-  headings.tsv  DisplayBook \t chapter \t headingText
-                Curated chapter headings shown at the top of each hour (:00),
-                lifted verbatim from the original bible-clock.html.
+  headings.tsv  DisplayBook <TAB> chapter <TAB> headingText
+                The heading shown at the top of each hour (:00, no verse 0).
 
-This runs once at build time so the screensaver itself needs no network,
-no Python, and no server — it just reads these two files next to the .scr.
+Inputs (all optional -- the script degrades gracefully):
+
+  * Scripture text  -- downloaded from the public-domain insert-bible-verse
+    repository.  Change TRANSLATION below to pick a different version.
+
+  * Downvotes to exclude  -- a ratings.json file in the format used by the
+    original interactive Bible Clock app:
+        { "book:chapter:verse": "like" | "dislike", ... }
+    Every "dislike" entry is removed from verses.tsv.  If no ratings.json is
+    found, nothing is excluded.
+
+  * Chapter headings  -- lifted from the original bible-clock.html if it is
+    present.  If it is not found, the existing headings.tsv is left untouched.
+
+Usage:
+    python build_data.py [PATH_TO_ORIGINAL_BIBLE_CLOCK_FOLDER]
+
+If no path is given, it looks for a sibling folder named "Bible Clock".
 """
 
 import json
 import os
 import re
+import sys
 import urllib.request
 
-# ── Paths to the ORIGINAL (untouched) Bible Clock project ─────────────
-ORIG_DIR     = r"C:\Users\joshn\Documents\Bible Clock"
-RATINGS_FILE = os.path.join(ORIG_DIR, "ratings.json")
-HTML_FILE    = os.path.join(ORIG_DIR, "bible-clock.html")
-
-# ── Output directory (this script's own folder) ──────────────────────
 OUT_DIR = os.path.dirname(os.path.abspath(__file__))
 
-# World English Bible — the translation the user last had selected.
+# Translation to bundle. Any <key>.csv that exists in the source repo works,
+# e.g. "kjv", "asv", "wbt", "web", "ylt".
+TRANSLATION = "web"
 CSV_URL = ("https://raw.githubusercontent.com/stephenharris/insert-bible-verse/"
-           "master/assets/scripture/web.csv")
+           "master/assets/scripture/%s.csv" % TRANSLATION)
 
 
 def display_name(csv_book):
@@ -39,21 +56,31 @@ def display_name(csv_book):
     return csv_book.title()
 
 
-def main():
-    # ── 1. Downvoted verse keys to exclude (value == 'dislike') ───────
-    ratings = json.load(open(RATINGS_FILE, encoding="utf-8"))
-    disliked = {k for k, v in ratings.items() if v == "dislike"}
-    print(f"Excluding {len(disliked)} downvoted verses.")
+def source_dir():
+    """Folder that may hold ratings.json and bible-clock.html (both optional)."""
+    if len(sys.argv) > 1:
+        return sys.argv[1]
+    return os.path.join(os.path.dirname(OUT_DIR), "Bible Clock")
 
-    # ── 2. Download + parse the scripture CSV ─────────────────────────
-    print("Downloading World English Bible text...")
+
+def load_disliked(src):
+    path = os.path.join(src, "ratings.json")
+    try:
+        ratings = json.load(open(path, encoding="utf-8"))
+        dis = {k for k, v in ratings.items() if v == "dislike"}
+        print("Excluding %d downvoted verses (from %s)." % (len(dis), path))
+        return dis
+    except Exception:
+        print("No ratings.json found -- not excluding any verses.")
+        return set()
+
+
+def build_verses(disliked):
+    print("Downloading %s ..." % CSV_URL)
     raw = urllib.request.urlopen(CSV_URL, timeout=60).read().decode("utf-8", "replace")
 
-    # Map a no-space book key ('1corinthians') back to the CSV book
-    # name ('1 corinthians') so chapter-heading keys resolve consistently.
     nospace_to_csv = {}
-    verse_rows = []
-    kept = 0
+    rows = []
     for line in raw.split("\n"):
         parts = line.split("\t", 3)
         if len(parts) < 4:
@@ -61,55 +88,67 @@ def main():
         book, ch_s, vs_s, text = parts
         nospace_to_csv[book.replace(" ", "")] = book
         try:
-            ch = int(ch_s)
-            vs = int(vs_s)
+            ch, vs = int(ch_s), int(vs_s)
         except ValueError:
             continue
-        # A 12-hour clock only ever needs chapters 1-12 and verses 1-59.
         if not (1 <= ch <= 12 and 1 <= vs <= 59):
             continue
-        key = f"{book}:{ch}:{vs}"
-        if key in disliked:
+        if ("%s:%d:%d" % (book, ch, vs)) in disliked:
             continue
-        verse_rows.append((display_name(book), ch, vs, text.strip()))
-        kept += 1
+        rows.append((display_name(book), ch, vs, text.strip()))
 
-    verses_path = os.path.join(OUT_DIR, "verses.tsv")
-    with open(verses_path, "w", encoding="utf-8", newline="\n") as f:
-        for dn, ch, vs, text in verse_rows:
-            f.write(f"{dn}\t{ch}\t{vs}\t{text}\n")
-    print(f"Wrote {kept} verses -> {verses_path}")
+    out = os.path.join(OUT_DIR, "verses.tsv")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        for dn, ch, vs, text in rows:
+            f.write("%s\t%d\t%d\t%s\n" % (dn, ch, vs, text))
+    print("Wrote %d verses -> %s" % (len(rows), out))
+    return nospace_to_csv
 
-    # ── 3. Lift the curated chapter headings out of the HTML ──────────
-    html = open(HTML_FILE, encoding="utf-8").read()
-    block = re.search(r"const CHAPTER_HEADINGS\s*=\s*\{(.*?)\n\};",
-                      html, re.S).group(1)
 
-    book_re  = re.compile(r"^\s*'?([0-9a-z ]+?)'?:\s*\{\s*$")
+def build_headings(src, nospace_to_csv):
+    html_path = os.path.join(src, "bible-clock.html")
+    if not os.path.exists(html_path):
+        print("No bible-clock.html found -- left existing headings.tsv unchanged.")
+        return
+
+    html = open(html_path, encoding="utf-8").read()
+    m = re.search(r"const CHAPTER_HEADINGS\s*=\s*\{(.*?)\n\};", html, re.S)
+    if not m:
+        print("CHAPTER_HEADINGS block not found -- left headings.tsv unchanged.")
+        return
+
+    book_re = re.compile(r"^\s*'?([0-9a-z ]+?)'?:\s*\{\s*$")
     entry_re = re.compile(r"^\s*(\d+):\s*([\"'])(.*)\2\s*,?\s*$")
 
-    cur_book = None
-    heading_rows = []
-    for line in block.split("\n"):
+    cur = None
+    rows = []
+    for line in m.group(1).split("\n"):
         if line.strip() in ("},", "}"):
-            cur_book = None
+            cur = None
             continue
-        m = book_re.match(line)
-        if m:
-            cur_book = m.group(1)
+        bm = book_re.match(line)
+        if bm:
+            cur = bm.group(1)
             continue
-        m = entry_re.match(line)
-        if m and cur_book is not None:
-            ch = int(m.group(1))
-            text = m.group(3).replace("\\'", "'").replace('\\"', '"')
-            csv_book = nospace_to_csv.get(cur_book, cur_book)
-            heading_rows.append((display_name(csv_book), ch, text))
+        em = entry_re.match(line)
+        if em and cur is not None:
+            ch = int(em.group(1))
+            text = em.group(3).replace("\\'", "'").replace('\\"', '"')
+            csv_book = nospace_to_csv.get(cur, cur)
+            rows.append((display_name(csv_book), ch, text))
 
-    headings_path = os.path.join(OUT_DIR, "headings.tsv")
-    with open(headings_path, "w", encoding="utf-8", newline="\n") as f:
-        for dn, ch, text in heading_rows:
-            f.write(f"{dn}\t{ch}\t{text}\n")
-    print(f"Wrote {len(heading_rows)} chapter headings -> {headings_path}")
+    out = os.path.join(OUT_DIR, "headings.tsv")
+    with open(out, "w", encoding="utf-8", newline="\n") as f:
+        for dn, ch, text in rows:
+            f.write("%s\t%d\t%s\n" % (dn, ch, text))
+    print("Wrote %d chapter headings -> %s" % (len(rows), out))
+
+
+def main():
+    src = source_dir()
+    disliked = load_disliked(src)
+    nospace_to_csv = build_verses(disliked)
+    build_headings(src, nospace_to_csv)
 
 
 if __name__ == "__main__":
